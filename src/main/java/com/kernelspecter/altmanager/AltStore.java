@@ -1,54 +1,62 @@
 package com.kernelspecter.altmanager;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonParseException;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-/** The saved alts, in config/altmanager.json. Usernames only: offline accounts have no password or token. */
+/**
+ * The saved alts, in config/altmanager.json. Usernames only: offline accounts have no password or token. Every change
+ * rereads the file first and is saved right away, so two games sharing the file don't undo each other's changes.
+ */
 public final class AltStore {
-    public enum Result { ADDED, DUPLICATE, INVALID }
+    public enum Result { ADDED, DUPLICATE, INVALID, NOT_SAVED }
 
     private static final Logger LOG = LogManager.getLogger("AltManager");
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
-    private final File file;
+    private final JsonFile<Data> file;
     private final List<String> alts = new ArrayList<String>();
 
     public AltStore(File file) {
-        this.file = file;
+        this.file = new JsonFile<Data>(file, Data.class);
     }
 
     public List<String> alts() {
         return Collections.unmodifiableList(alts);
     }
 
+    /** The alt at that place in the list, or null if there is none. */
+    public String at(int index) {
+        return index >= 0 && index < alts.size() ? alts.get(index) : null;
+    }
+
+    /** Adds and saves the name. If it can't be saved it isn't added either. */
     public Result add(String name) {
         if (!Names.valid(name)) {
             return Result.INVALID;
         }
+        if (!load()) {
+            return Result.NOT_SAVED;
+        }
         if (contains(name)) {
             return Result.DUPLICATE;
         }
-        alts.add(name);
-        return Result.ADDED;
+        List<String> changed = new ArrayList<String>(alts);
+        changed.add(name);
+        return save(changed) ? Result.ADDED : Result.NOT_SAVED;
     }
 
-    public void remove(String name) {
-        alts.remove(name);
+    /** Removes the name and saves. False if that can't be saved; the name then stays in the list. */
+    public boolean remove(String name) {
+        if (!load()) {
+            return false;
+        }
+        List<String> changed = new ArrayList<String>(alts);
+        changed.remove(name);
+        return save(changed);
     }
 
     /** Names differing only in case count as the same alt. */
@@ -61,58 +69,35 @@ public final class AltStore {
         return false;
     }
 
-    /** Missing file: empty list. Unreadable file: kept as altmanager.json.bad, empty list. */
-    public void load() {
-        alts.clear();
-        if (!file.isFile()) {
-            return;
-        }
+    /** Picks up what's in the file. Missing or damaged file: the list stays as it is. False if it can't be read. */
+    public boolean load() {
         Data data;
         try {
-            Reader in = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8);
-            try {
-                data = GSON.fromJson(in, Data.class);
-            } finally {
-                in.close();
-            }
+            data = file.read();
         } catch (IOException e) {
-            keepAside(e);
-            return;
-        } catch (JsonParseException e) {
-            keepAside(e);
-            return;
+            LOG.warn("Couldn't read the saved alts", e);
+            return false;
         }
         if (data != null && data.alts != null) {
+            alts.clear();
             for (String a : data.alts) {
-                add(a);
+                if (Names.valid(a) && !contains(a)) {
+                    alts.add(a);
+                }
             }
         }
+        return true;
     }
 
-    public void save() {
+    private boolean save(List<String> changed) {
         Data data = new Data();
-        data.alts = new ArrayList<String>(alts);
-        try {
-            File parent = file.getParentFile();
-            if (parent != null) {
-                parent.mkdirs();
-            }
-            Writer out = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8);
-            try {
-                GSON.toJson(data, out);
-            } finally {
-                out.close();
-            }
-        } catch (IOException e) {
-            LOG.error("Couldn't save " + file, e);
+        data.alts = changed;
+        if (!file.write(data)) {
+            return false;
         }
-    }
-
-    private void keepAside(Exception cause) {
-        File bad = new File(file.getPath() + ".bad");
-        bad.delete();
-        boolean moved = file.renameTo(bad);
-        LOG.warn("Couldn't read " + file + (moved ? "; kept it as " + bad.getName() : "") + " and started with no alts", cause);
+        alts.clear();
+        alts.addAll(changed);
+        return true;
     }
 
     private static final class Data {

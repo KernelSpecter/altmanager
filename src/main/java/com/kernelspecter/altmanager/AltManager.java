@@ -3,9 +3,11 @@ package com.kernelspecter.altmanager;
 import java.io.File;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiDisconnected;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.gui.GuiMultiplayer;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.settings.GameSettings;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.command.CommandBase;
 import net.minecraft.command.ICommandSender;
@@ -23,9 +25,9 @@ import org.lwjgl.input.Keyboard;
 
 /**
  * Elixe-style alt manager: switch to offline accounts from the main menu or multiplayer screen, or with /alts and a
- * keybind where those menus are replaced (Lunar).
+ * keybind where those menus are replaced (Lunar). A second keybind rejoins the server with the name spelled differently.
  */
-@Mod(modid = "altmanager", name = "Alt Manager", version = "1.0",
+@Mod(modid = "altmanager", name = "Alt Manager", version = "1.1",
      acceptedMinecraftVersions = "[1.8.9]", clientSideOnly = true)
 public class AltManager {
     private static final int BUTTON_ID = 0x416C74;
@@ -33,20 +35,29 @@ public class AltManager {
     private final Minecraft mc = Minecraft.getMinecraft();
     private AltStore store;
     private SessionSwitcher switcher;
+    private SpellingLog spellings;
+    private Rejoiner rejoiner;
+    private SavedKeys savedKeys;
     private KeyBinding openKey;
+    private KeyBinding respellKey;
     private boolean openNextTick;
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent e) {
         store = new AltStore(new File(e.getModConfigurationDirectory(), "altmanager.json"));
         store.load();
+        spellings = new SpellingLog(new File(e.getModConfigurationDirectory(), "altmanager-spellings.json"));
+        savedKeys = new SavedKeys(new File(e.getModConfigurationDirectory(), "altmanager-keys.json"));
     }
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent e) {
         switcher = new SessionSwitcher(mc);
+        rejoiner = new Rejoiner(mc, switcher, spellings);
         openKey = new KeyBinding("Open Alt Manager", Keyboard.KEY_NONE, "Alt Manager");
         ClientRegistry.registerKeyBinding(openKey);
+        respellKey = new KeyBinding("Rejoin with new spelling", Keyboard.KEY_NONE, "Alt Manager");
+        ClientRegistry.registerKeyBinding(respellKey);
         ClientCommandHandler.instance.registerCommand(new AltsCommand());
         MinecraftForge.EVENT_BUS.register(this);
     }
@@ -56,6 +67,7 @@ public class AltManager {
     }
 
     private void open(GuiScreen parent) {
+        store.load();
         mc.displayGuiScreen(new GuiAltManager(parent, store, switcher));
     }
 
@@ -78,6 +90,24 @@ public class AltManager {
     public void onDraw(GuiScreenEvent.DrawScreenEvent.Post e) {
         if (hasButton(e.gui)) {
             mc.fontRendererObj.drawStringWithShadow("Logged in as §a" + mc.getSession().getUsername(), 100, 10, 0xFFFFFF);
+        } else if (e.gui instanceof GuiDisconnected) {
+            drawRejoinHint(e.gui);
+        }
+    }
+
+    private void drawRejoinHint(GuiScreen gui) {
+        String text = rejoiner.notice();
+        if (text == null) {
+            if (respellKey.getKeyCode() == Keyboard.KEY_NONE || !rejoiner.canRejoin()) {
+                return;
+            }
+            text = "§7Press " + GameSettings.getKeyDisplayString(respellKey.getKeyCode())
+                    + " to rejoin with a different spelling of " + mc.getSession().getUsername();
+        }
+        int y = 8;
+        for (String line : mc.fontRendererObj.listFormattedStringToWidth(text, gui.width - 20)) {
+            gui.drawCenteredString(mc.fontRendererObj, line, gui.width / 2, y, 0xFFFFFF);
+            y += 10;
         }
     }
 
@@ -88,12 +118,39 @@ public class AltManager {
         }
     }
 
+    /** Key binds don't work on screens, and right after a kick is when you'd want this one. */
+    @SubscribeEvent
+    public void onScreenKey(GuiScreenEvent.KeyboardInputEvent.Pre e) {
+        if (e.gui instanceof GuiDisconnected && respellKey.getKeyCode() != Keyboard.KEY_NONE
+                && Keyboard.getEventKeyState() && Keyboard.getEventKey() == respellKey.getKeyCode()) {
+            rejoiner.request();
+        }
+    }
+
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent e) {
+        if (e.phase != TickEvent.Phase.END) {
+            return;
+        }
+        keepKey(openKey);
+        keepKey(respellKey);
+        if (respellKey.isPressed() && mc.currentScreen == null) {
+            rejoiner.request();
+        }
+        rejoiner.endTick();
         // /alts runs while the chat is open, which closes right after; open the screen once it has.
-        if (e.phase == TickEvent.Phase.END && openNextTick) {
+        if (openNextTick) {
             openNextTick = false;
             open(mc.currentScreen);
+        }
+    }
+
+    /** Neither key is set until the player does it in Controls; from then on it stays what they chose. */
+    private void keepKey(KeyBinding key) {
+        int code = savedKeys.settle(key.getKeyDescription(), key.getKeyCode());
+        if (code != key.getKeyCode()) {
+            mc.gameSettings.setOptionKeyBinding(key, code);
+            KeyBinding.resetKeyBindingArrayAndHash();
         }
     }
 

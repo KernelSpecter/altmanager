@@ -88,13 +88,16 @@ public class GuiAltManager extends GuiScreen {
             nameField.setText(Names.random(random));
         } else if (button.id == LOGIN) {
             String typed = nameField.getText().trim();
-            login(!typed.isEmpty() ? typed : store.alts().get(selected));
+            String name = !typed.isEmpty() ? typed : store.at(selected);
+            // The button can be a tick behind the box and the list, so there may be nothing to log in as.
+            if (name != null) {
+                login(name);
+            }
         } else if (button.id == DELETE) {
-            String name = store.alts().get(selected);
-            store.remove(name);
-            store.save();
-            selected = Math.min(selected, store.alts().size() - 1);
-            say("Deleted " + name, GREEN);
+            String name = store.at(selected);
+            if (name != null) {
+                delete(name);
+            }
         } else if (button.id == MAIN) {
             if (switcher.restore()) {
                 say("Back on your main account, " + switcher.originalName() + appliesWhen(), GREEN);
@@ -109,15 +112,25 @@ public class GuiAltManager extends GuiScreen {
     private void add(String name) {
         AltStore.Result r = store.add(name);
         if (r == AltStore.Result.ADDED) {
-            store.save();
             selected = store.alts().size() - 1;
             nameField.setText("");
             say("Added " + name, GREEN);
         } else if (r == AltStore.Result.DUPLICATE) {
             say(name + " is already in the list", RED);
+        } else if (r == AltStore.Result.NOT_SAVED) {
+            say("Couldn't save the list, so " + name + " wasn't added (see the log)", RED);
         } else {
             say(invalidMessage(name), RED);
         }
+    }
+
+    private void delete(String name) {
+        if (store.remove(name)) {
+            say("Deleted " + name, GREEN);
+        } else {
+            say("Couldn't save the list, so " + name + " is still in it (see the log)", RED);
+        }
+        selected = Math.min(selected, store.alts().size() - 1);
     }
 
     private void login(String name) {
@@ -220,8 +233,10 @@ public class GuiAltManager extends GuiScreen {
         @Override
         protected void drawSlot(int index, int x, int y, int slotHeight, int mouseX, int mouseY) {
             String name = store.alts().get(index);
-            boolean active = !switcher.onOriginal() && name.equals(mc.getSession().getUsername());
-            fontRendererObj.drawString(name + (active ? "  §7(active)" : ""), x + 2, y + 2, active ? GREEN : 0xFFFFFF);
+            String playing = mc.getSession().getUsername();
+            boolean active = !switcher.onOriginal() && name.equalsIgnoreCase(playing);
+            String note = !active ? "" : name.equals(playing) ? "  §7(active)" : "  §7(active as " + playing + ")";
+            fontRendererObj.drawString(name + note, x + 2, y + 2, active ? GREEN : 0xFFFFFF);
         }
     }
 }
